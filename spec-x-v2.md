@@ -555,7 +555,29 @@ Build the authentication module first in `src/api/auth-client.ts`:
 - Handle session storage (encrypted at rest using Node.js crypto, AES-256-GCM)
 - Implement session refresh/re-authentication when the session expires
 - Handle auth failure gracefully (clear session, signal re-auth needed)
-- Expose a simple interface: `login()`, `isAuthenticated()`, `getSessionHeaders()`, `logout()`
+- Expose a simple interface: `loginViaBrowser()`, `isAuthenticated()`, `logout()`
+
+**Browser-based login flow (preferred):** Use Playwright to open a headed browser to the login page. The user enters credentials directly in the browser — the MCP server never handles passwords. After the user completes login, detect success by waiting for the URL to navigate away from the login page, then extract cookies from the Playwright browser context. This pattern satisfies Section 4.5's requirement to never accept passwords as tool parameters.
+
+```typescript
+async loginViaBrowser(): Promise<boolean> {
+  const browser = await chromium.launch({ headless: false });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' });
+
+  // Wait for user to complete login (URL leaves login page)
+  await page.waitForURL(url => !url.pathname.includes('/login'), { timeout: 300000 });
+  await page.waitForTimeout(2000);
+
+  // Capture cookies from browser context
+  const cookies = await context.cookies();
+  // ... store cookies in HTTP client, save encrypted session
+  await browser.close();
+}
+```
+
+**Session validation:** When checking `isAuthenticated()`, do not rely on checking whether a page contains a link to the login URL — navigation menus typically include login links on every page, even authenticated ones. Instead, check for the presence of the login **form** itself (e.g., a form with password input fields) or for authenticated-only content (e.g., member dashboard elements).
 
 Write tests for the auth client in `tests/api/auth-client.test.ts`:
 
@@ -573,6 +595,8 @@ Build a thin HTTP utility in `src/api/http.ts` that:
 - Implements retry with exponential backoff (3 retries, starting at 1 second)
 - Adds configurable delays between requests (minimum 2 seconds default)
 - Parses responses according to the API protocol (JSON, XML, etc.)
+- Handles `Set-Cookie` headers correctly: Node.js `fetch` may merge multiple `Set-Cookie` headers into one. Use `response.headers.getSetCookie()` (available in Node.js 18+) to get all cookies individually, with a fallback to `headers.forEach` for compatibility.
+- Handles redirects manually (`redirect: 'manual'` in fetch options) to preserve cookies across redirect chains — automatic redirect following may lose cookies set during the redirect
 - Provides typed error classes:
   - `AuthError` (401/403, session expired)
   - `RateLimitError` (429, includes retry-after if available)
@@ -692,6 +716,11 @@ Every MCP server must include these tools:
 - **`connect_account`**: Initiates authentication. Opens a browser for credential entry or guides the human through the auth process. Never accepts passwords as tool parameters.
 - **`check_connection`**: Returns whether the session is active and valid. If expired, tells the user to reconnect.
 - **`disconnect_account`**: Clears the session, deletes stored credentials, confirms deletion.
+
+If the application has user profile or account pages, also include:
+
+- **`get_my_profile`**: Returns the user's personal details (name, email, phone, address, etc.). Users frequently ask "what's my account info?" and expect an answer.
+- **`get_my_account`**: Returns an account dashboard summary — memberships, balances, recent activity, or whatever the site's main account page shows.
 
 ### 4.5 Credential Security
 
