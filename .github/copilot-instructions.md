@@ -28,6 +28,7 @@ When working in this repo, you are editing the methodology itself — not execut
 - **Five supported protocols**: REST, SOAP, GraphQL, Form-based RPC, and Server-rendered HTML. For HTML sites, use cheerio for parsing — there is no structured API.
 - **Phased execution with decision points**: Phases must be executed in order. Certain moments (listed in "Decision Points") require stopping and consulting the human before proceeding.
 - **Playwright is reconnaissance, not delivery**: Playwright captures network traffic during discovery. The final deliverable is always a direct API/HTML client — never browser automation.
+- **Read-only safety boundary**: During autonomous page crawling, the agent follows links and navigation controls but never submits forms or clicks action buttons (Book, Buy, Delete, etc.). Uncertain interactions are skipped and reported to the human.
 - **Tool descriptions are LLM prompts**: MCP tool descriptions guide the LLM's behavior — when to filter, what defaults to use, when to ask the user for preferences. They're not just documentation.
 
 ## Generated Project Conventions

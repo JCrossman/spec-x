@@ -153,7 +153,15 @@ npm install playwright
 npx playwright install chromium
 ```
 
-If working in an environment that supports the Playwright MCP server, suggest the human install it for richer browser interaction. Otherwise, use Playwright directly via scripts.
+**Playwright MCP Server (optional, recommended):** If the environment supports the [Playwright MCP Server](https://github.com/microsoft/playwright-mcp), suggest the human install it. The Playwright MCP Server lets the agent interact with web pages conversationally — seeing page content, clicking elements, and navigating — rather than writing and executing scripts. This is valuable during Phase 1 for exploratory discovery: the agent can browse the site, observe its structure, and make navigation decisions based on what it sees.
+
+However, the Playwright MCP Server does not record HAR files. The workflow when using it is:
+
+1. **Explore with Playwright MCP Server** to understand the site's page structure, navigation patterns, and which pages serve which outcomes
+2. **Write targeted Playwright capture scripts** for the specific pages and workflows that need HAR recording
+3. **Execute the capture scripts** to generate HAR files for Phase 2 analysis
+
+The same read-only safety rules from Section 1.5 apply regardless of whether the agent uses Playwright scripts or the Playwright MCP Server. If the Playwright MCP Server is not available, use Playwright directly via scripts as described in Phase 1.
 
 ### 0.5 Create Project Structure
 
@@ -267,9 +275,20 @@ Write and execute a Playwright script that:
 1. Navigates to the target URL
 1. Identifies the application type (SPA, server-rendered, hybrid)
 1. Captures all network requests during page load
-1. Follows visible navigation links to discover the page structure
+1. Systematically crawls the site to discover pages and API surface (see crawling strategy below)
 1. Checks for API documentation (look for /api, /docs, /swagger, /graphql, /.well-known, robots.txt, sitemap.xml)
 1. Exports the HAR file
+
+**Crawling strategy:**
+
+Autonomous page crawling discovers the site's structure and triggers the network requests that populate the HAR file. Follow this approach:
+
+1. **Harvest links:** On each page, extract all `<a href>` links. Filter to same-origin URLs only. Normalize URLs (strip tracking parameters like `utm_*`, remove trailing slashes, collapse duplicate slashes). Add unseen URLs to a visit queue.
+1. **Prioritize navigation elements:** Identify `<nav>`, sidebar menus, tab bars, breadcrumbs, and footer links first — these are the site's own map of its page structure and yield the highest-value pages.
+1. **Handle SPAs:** For single-page apps, clicking a link may change the URL via `pushState` without a full page load. After each click, wait for the URL to change and for network activity to settle (use `waitForTimeout(3000)` rather than `networkidle`). Track visited URLs by the path seen in the browser, not just the initial `href` attribute.
+1. **Depth limit:** Cap crawling at 3 levels from the landing page. Report the discovered page tree and ask the human before going deeper. Broad sites (e.g., a university portal) may have hundreds of pages — the experience contract already scopes what matters, so discovery should confirm coverage, not achieve exhaustive crawling.
+1. **Deduplication:** Track visited URLs in a `Set`. Skip URLs that differ only in pagination parameters (e.g., `?page=2`) after capturing the first page of each list. Skip fragment-only links (`#section`) unless the app uses hash routing.
+1. **Read-only safety:** During crawling, follow the read-only safety rules in Section 1.5. Only click links and navigation controls — never submit forms or click action buttons.
 
 ```typescript
 // Capture pattern with cache disabled and full content recording
@@ -373,10 +392,12 @@ const context = await browser.newContext({
 });
 ```
 
-For each outcome in the experience contract:
+Start with a systematic crawl of the authenticated site using the same crawling strategy from Phase 1.1 (link harvesting, navigation elements, depth limits, deduplication). Authenticated pages often reveal an entirely different navigation structure (member dashboard, account pages, booking flows) that public crawling cannot discover.
+
+Then, for each outcome in the experience contract:
 
 1. Navigate to the section of the application that serves this outcome
-1. Interact with UI elements to trigger API calls (open forms, click buttons, load data)
+1. Interact with UI elements to trigger API calls (open dropdowns, expand accordions, load data tables)
 1. Capture the network traffic
 1. Export a separate HAR file per workflow if possible
 
@@ -386,7 +407,9 @@ If a workflow requires human-specific input (selecting their data, confirming a 
 - Tell them what you're capturing and why
 - Resume autonomous work when they're done
 
-**Do not perform any write operations** (create, update, delete) without explicit human approval. Read operations are safe to perform autonomously.
+**Monitor for session expiry:** During autonomous crawling, check whether the site redirects to a login page or returns a login form. If the session expires mid-crawl, save the HAR captured so far, inform the human, and re-authenticate before continuing.
+
+**Follow the read-only safety rules in Section 1.5.** Read operations are safe to perform autonomously. Do not perform any write operations (create, update, delete) without explicit human approval.
 
 ### 1.4 Manual HAR Capture Fallback
 
@@ -409,6 +432,31 @@ If Playwright cannot complete the capture (site blocks automated browsers, auth 
 Then tell the human exactly which workflow to perform for each capture session (auth flow, read operations, write operations). Be specific about which buttons to click and pages to visit.
 
 When the human provides the HAR file, proceed to Phase 2 analysis as normal.
+
+### 1.5 Read-Only Safety Rules for Autonomous Navigation
+
+During any autonomous crawling (Phase 1.1 or 1.3), the agent must distinguish between read-only exploration and actions that could modify data. Apply these rules:
+
+**Safe — the agent may do autonomously:**
+
+- Click `<a href>` links that navigate to new pages
+- Click tab, accordion, or disclosure controls that reveal content on the current page
+- Click pagination controls (next/previous page, page numbers)
+- Click category or filter links that refine a listing
+- Scroll to trigger lazy-loaded content
+- Hover to reveal tooltips or dropdown menus
+
+**Unsafe — the agent must NOT do without explicit human approval:**
+
+- Submit any `<form>` element (including search forms that use POST — observe the form's `method` attribute)
+- Click buttons or links whose text contains action verbs: Book, Buy, Purchase, Register, Enroll, Sign Up, Cancel, Delete, Remove, Confirm, Submit, Add to Cart, Checkout, Pay, Transfer, Approve, or Deny
+- Click elements inside a checkout, payment, or booking flow
+- Interact with quantity selectors, date pickers in booking contexts, or payment forms
+- Follow links containing path segments like `/checkout`, `/payment`, `/confirm`, `/delete`, `/cancel`, `/purchase`, or `/enroll`
+
+**When uncertain:** If the agent cannot determine whether an interaction is read-only, skip it and log it as a "skipped interaction" with the element's tag, text, and URL. Report skipped interactions to the human at the end of the crawl so they can decide whether to capture those pages manually.
+
+**Note:** Search forms that use GET are safe to submit for discovery purposes, but search forms that use POST should be skipped during autonomous crawling and captured via targeted scripts or human-guided browsing.
 
 -----
 
@@ -968,6 +1016,7 @@ These are moments where you must stop and consult the human. Do not proceed auto
 1. **API documentation found**: "I found API documentation at [URL]. This may mean we can use an official API instead of reverse engineering. Should I investigate this first?"
 1. **Playwright in the deliverable**: "I cannot build a direct API client because [specific reason, e.g., requests are signed with obfuscated client-side logic, browser fingerprinting blocks non-browser clients]. The alternative is to use Playwright browser automation in the final MCP server. This will be slower and more fragile. Should I proceed with this approach?"
 1. **Scope expansion**: "I found [N] additional endpoints beyond what we agreed on. They could enable these additional outcomes: [list]. Do you want me to include any of these, or should I stick to the original scope?"
+1. **Crawl scope**: "I've discovered [N] pages during autonomous crawling, which is more than expected. Here's the page tree so far: [summary]. Should I continue crawling deeper, or is this sufficient coverage for the outcomes we agreed on?"
 1. **Write operations**: Never execute a write operation (create, update, delete) against the live service without explicit human approval.
 1. **Anti-bot mechanisms**: "The site uses [CAPTCHA/bot detection/IP blocking]. I cannot automate past this. Here are the options: [list options]."
 1. **Authentication complexity**: "The login requires [hardware token/biometric/SMS code] which I cannot automate. Here's how I'll handle this in the MCP server: [proposed approach]. Does this work for you?"
