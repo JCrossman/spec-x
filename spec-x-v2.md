@@ -184,6 +184,20 @@ npm install typescript @types/node
 npx tsc --init --target ES2022 --module NodeNext --moduleResolution NodeNext --outDir build --strict true
 ```
 
+Add scripts to `package.json`:
+
+```json
+{
+  "scripts": {
+    "build": "tsc",
+    "start": "node build/src/mcp/server.js",
+    "test": "vitest run"
+  }
+}
+```
+
+Verify the `start` script path after the first successful build — TypeScript's `outDir` preserves the source directory structure, so `src/mcp/server.ts` compiles to `build/src/mcp/server.js`, not `build/server.js`.
+
 Add to `.gitignore` immediately:
 
 ```
@@ -470,7 +484,7 @@ For each outcome in the experience contract, identify which API endpoints serve 
 - **Authentication requirements**
 - **Dependencies** (does this call require data from another call first?)
 - **Pagination:** How are results paginated? (URL query parameters, POST-based page field, cursor tokens, infinite scroll via JavaScript). Document results per page and how to determine total pages/results. Missing pagination means silently returning incomplete data.
-- **Available filters/facets:** What server-side filter parameters does this endpoint accept? (e.g., date range, day of week, time of day, age, category, availability, location). List accepted values for each. Identify which filters are most effective at narrowing results. Filters are critical for search-oriented outcomes — without them, the MCP tool returns hundreds of unfiltered results that overwhelm the conversational experience.
+- **Available filters/facets:** What server-side filter parameters does this endpoint accept? (e.g., date range, day of week, time of day, age, category, availability, location). List accepted values for each. Identify which filters are most effective at narrowing results. Filters are critical for search-oriented outcomes — without them, the MCP tool returns hundreds of unfiltered results that overwhelm the conversational experience. Note: filter values may be opaque tokens (UUIDs, internal codes) rather than human-readable strings. If so, document the mapping between the user-facing label and the API value so the MCP tool can translate transparently (e.g., user says "morning" → API receives `42a4942f-...`).
 - **Navigation hierarchy:** If the outcome requires navigating a category tree (not a single endpoint), document the hierarchy: top-level categories, subcategories, and leaf pages where data actually appears. The MCP tool may need to expose category codes as parameters or implement a two-step flow (list categories, then get data for a specific category).
 
 Also catalog any endpoints that don't map to a contract outcome. Note them but do not map them in detail unless the human expands the scope.
@@ -556,6 +570,7 @@ Build the authentication module first in `src/api/auth-client.ts`:
 - Implement session refresh/re-authentication when the session expires
 - Handle auth failure gracefully (clear session, signal re-auth needed)
 - Expose a simple interface: `loginViaBrowser()`, `isAuthenticated()`, `logout()`
+- **Centralize authentication enforcement:** Implement a `requireAuth()` guard in the API client that checks `isAuthenticated()` before any authenticated endpoint call and throws `AuthError` if the session is invalid. This keeps auth logic in one place rather than duplicating checks in every MCP tool handler.
 
 **Browser-based login flow (preferred):** Use Playwright to open a headed browser to the login page. The user enters credentials directly in the browser — the MCP server never handles passwords. After the user completes login, detect success by waiting for the URL to navigate away from the login page, then extract cookies from the Playwright browser context. This pattern satisfies Section 4.5's requirement to never accept passwords as tool parameters.
 
@@ -595,8 +610,9 @@ Build a thin HTTP utility in `src/api/http.ts` that:
 - Implements retry with exponential backoff (3 retries, starting at 1 second)
 - Adds configurable delays between requests (minimum 2 seconds default)
 - Parses responses according to the API protocol (JSON, XML, etc.)
-- Handles `Set-Cookie` headers correctly: Node.js `fetch` may merge multiple `Set-Cookie` headers into one. Use `response.headers.getSetCookie()` (available in Node.js 18+) to get all cookies individually, with a fallback to `headers.forEach` for compatibility.
-- Handles redirects manually (`redirect: 'manual'` in fetch options) to preserve cookies across redirect chains — automatic redirect following may lose cookies set during the redirect
+- Handles `Set-Cookie` headers correctly: Node.js `fetch` may merge multiple `Set-Cookie` headers into one. Use `response.headers.getSetCookie()` (available in Node.js 18+) to get all cookies individually, with a fallback to `headers.forEach` for compatibility. When storing cookies, keep only the name and value (the `name=value` portion before the first `;`). Drop cookie attributes (Path, Domain, HttpOnly, Secure, SameSite, Expires) — you are not a browser and do not need to enforce these constraints. A simple `Map<string, string>` keyed by cookie name is sufficient.
+- Handles redirects manually (`redirect: 'manual'` in fetch options) to preserve cookies across redirect chains — automatic redirect following may lose cookies set during the redirect. Resolve relative `Location` headers against the base URL.
+- **Detects soft authentication failures:** Many form-based auth sites return HTTP 200 with a login page instead of a proper 401 or 302 redirect when the session expires. If the response to an authenticated endpoint contains a login form (e.g., a password input field, a known login page element), treat it as an `AuthError` even though the HTTP status is 200. This is especially common with ASP.NET, PHP, and Java servlet applications.
 - Provides typed error classes:
   - `AuthError` (401/403, session expired)
   - `RateLimitError` (429, includes retry-after if available)
@@ -620,6 +636,8 @@ Implement in this order:
 
 1. Read operations first (safe, easy to verify)
 1. Write operations second (require more careful testing)
+
+**Pagination limits:** When implementing paginated endpoints, set a reasonable cap on the number of pages fetched per request (e.g., 5 pages). Broad queries against large datasets can trigger dozens of page fetches, each with rate-limiting delays, resulting in unacceptable response times. It's better to return a partial result set with a note like "Showing first 100 results — use filters to narrow your search" than to silently fetch 500 results over several minutes.
 
 For multi-step sequences, implement a higher-level function that orchestrates the individual calls and handles partial failures (e.g., if step 2 of 3 fails, what state are we in?). The user should never need to know about internal call ordering.
 
@@ -686,9 +704,9 @@ Design one MCP tool per outcome in the experience contract. The tool's descripti
 
 - **Tool name:** verb_noun matching the outcome (e.g., `get_appointments`, `book_appointment`, `cancel_appointment`)
 - **Description:** Derived from the experience contract's trigger and return description. Write it as if explaining to someone who has never used the web application and cannot see it.
-- **Input schema:** Only parameters the user would naturally provide in conversation. Use descriptive field names with clear descriptions and examples.
+- **Input schema:** Only parameters the user would naturally provide in conversation. Use descriptive field names with clear descriptions and examples. Use Zod's `.describe()` method on every field — these descriptions are visible to the LLM and guide how it populates parameters. Include examples, valid ranges, and recommendations (e.g., `.describe('Participant age as a number (e.g., "5", "30"). Filters to programs appropriate for this age.')`). For optional parameters with recommended defaults, say so: `.describe('Only show available items. Recommended: true')`.
 - **Return shape:** Exactly what the experience contract specifies, nothing more.
-- **Error messages:** Match the failure modes in the experience contract. User-actionable language, never stack traces, status codes, or raw API field names.
+- **Error messages:** Match the failure modes in the experience contract. User-actionable language, never stack traces, status codes, or raw API field names. **Auth errors should direct the user to the connection tool** (e.g., "You need to connect your account first. Use the connect_account tool to log in."). Every error message should tell the user what to do next, not just what went wrong.
 - **LLM behavioral guidance in descriptions:** The tool description is not just documentation — it is a prompt that guides the LLM's behavior when deciding how to use the tool. Include: recommended default values for optional parameters (e.g., "Recommended: set availableOnly to true"), guidance on when to apply filters versus making broad queries, and instructions for the LLM to gather user preferences before executing broad searches. A well-written tool description prevents the LLM from returning hundreds of unfiltered results.
 
 Do not expose API implementation details. The user should never encounter endpoint paths, HTTP status codes, or raw field names. If the API requires a multi-step sequence to serve one outcome, the tool is still one tool, not a sequence the user has to orchestrate.
@@ -709,6 +727,12 @@ Create `src/mcp/server.ts` with:
 - Error handling that provides useful, actionable messages to the AI client (not stack traces)
 - Stdio transport for local use
 
+**Response formatting:** Format all tool responses as Markdown text. Use bold for headings and key labels, bullet points for lists, and consistent structure across similar tools. Include emoji sparingly for visual scanning (e.g., 💰 for price, 📅 for dates, 📍 for location, ✅ for success, ⚠️ for warnings). The MCP response is always `{ content: [{ type: 'text', text: '...' }] }` — return formatted text, not JSON objects.
+
+**Follow-up action suggestions:** When a tool's response naturally leads to another tool, include a brief suggestion at the end (e.g., "Use **get_course_details** with course ID 12345 for full info and booking options."). This guides the LLM to offer the user a next step without requiring them to know the tool names. For list results, suggest how to drill into a specific item. For errors, suggest the recovery action.
+
+**Error handling pattern:** Wrap every tool handler in try/catch. Extract the error message and return it as a text response with `isError: true`. Never re-throw exceptions from the MCP layer — always convert them to user-readable text responses. Keep error handling consistent across all tools.
+
 ### 4.4 Connection Management Tools
 
 Every MCP server must include these tools:
@@ -728,6 +752,8 @@ If the application has user profile or account pages, also include:
 - Use a secure auth flow (browser-based login page, OAuth redirect, etc.)
 - Encrypt session data at rest (AES-256-GCM, key derived from machine-specific entropy)
 - Implement session expiry and cleanup
+- **Set a time-to-live on stored sessions** (e.g., 24 hours). When loading a saved session, check its age and delete it if expired rather than attempting to use stale cookies that will fail unpredictably. Store the creation timestamp alongside the encrypted session data.
+- **Set restrictive file permissions on session storage:** Create the session directory with mode `0o700` (owner-only access) and write session files with mode `0o600` (owner read/write only). This prevents other users on the same machine from reading the encrypted session.
 - Never log credentials, session tokens, or personal data
 - Store encrypted session in a dotfile directory (e.g., `~/.<project-name>/session.enc`)
 
@@ -740,6 +766,14 @@ For each tool, write tests in `tests/mcp/`:
 - Test with auth failure (session expired)
 - Test with API errors (server down, rate limit)
 - Test that error messages are human-readable and match the experience contract's failure modes
+
+**Minimum test coverage areas** (even if time is limited, cover at least these):
+
+1. **Response parsing:** For every endpoint, test that the parser extracts correct values from a realistic HTML or JSON fixture captured from the actual site. This is the most fragile part of the system.
+2. **CSRF token extraction:** Test the token extraction pattern with realistic HTML (attribute ordering varies).
+3. **Error type construction:** Verify each error class produces the expected user-facing message.
+4. **Auth flow:** Test session encryption/decryption round-trip and expired session detection.
+5. **Data cleaning:** If deduplication, whitespace normalization, or entity decoding is needed, test it with real examples from the site.
 
 **Report progress:**
 
@@ -807,6 +841,13 @@ Fix any failures before delivering.
 ### 6.1 Final Project Structure
 
 **Before writing client configuration**, verify the actual path of the compiled server entry point. TypeScript's `outDir` preserves the source directory structure, so `src/mcp/server.ts` compiles to `build/src/mcp/server.js`, not `build/mcp/server.js`. Run `node <path>` to confirm the server starts without error. An incorrect path causes silent MCP connection failures that are difficult to diagnose.
+
+**Before delivery, clean up the project:**
+
+- Run `npm ls` and remove any packages that are installed but not imported anywhere in the source code. Unused dependencies add installation time and potential security surface.
+- Verify that `npm run build` succeeds with no errors or warnings.
+- Verify that `npm test` passes all tests.
+- Verify that `npm start` launches the server (it should start and wait for stdio input without crashing).
 
 ```
 project/
