@@ -25,11 +25,22 @@ cd my-mcp-server
 
 ### 2. Copy the spec into your project
 
+Download [`spec-x-v2.md`](spec-x-v2.md) and place it in your project directory:
+
 ```bash
-cp /path/to/spec-x-v2.md .
+curl -O https://raw.githubusercontent.com/JCrossman/spec-x/main/spec-x-v2.md
 ```
 
 ### 3. Open your AI coding agent and point it at the spec
+
+The spec is agent-agnostic — it works with any AI coding agent that can read files and execute commands. It was developed and tested using [GitHub Copilot](https://github.com/features/copilot) in the CLI.
+
+**GitHub Copilot:**
+```bash
+copilot
+# Then tell it:
+# "Read spec-x-v2.md and execute it. The target website is https://example.com"
+```
 
 **Claude Code:**
 ```bash
@@ -77,7 +88,7 @@ claude mcp add my-server node /path/to/my-mcp-server/build/src/mcp/server.js
 ## What You'll Need
 
 - **Node.js 18+** and npm
-- **An AI coding agent** (Claude Code, Cursor, or similar)
+- **An AI coding agent** (GitHub Copilot, Claude Code, Cursor, or similar)
 - **A browser** (Chromium is installed automatically via Playwright)
 - **Your login credentials** for the target web application (you enter these yourself in a browser window — the agent never handles your password)
 
@@ -100,7 +111,7 @@ The spec handles five API protocols: REST, SOAP, GraphQL, Form-based RPC, and se
 
 ## Reference Implementation
 
-The `mlp-mcp-server/` directory contains a working MCP server built by executing spec-x against the [City of Edmonton's Move.Learn.Play](https://movelearnplay.edmonton.ca) recreation portal. It demonstrates the full output: 14 MCP tools, browser-based auth, HTML parsing, search with filters, session encryption, and markdown-formatted responses.
+The [Edmonton Move Learn Play](https://github.com/JCrossman/edmonton-move-learn-play) MCP server was built by executing spec-x against the [City of Edmonton's Move.Learn.Play](https://movelearnplay.edmonton.ca) recreation portal. It demonstrates the full output: 14 MCP tools, browser-based auth, HTML parsing, search with filters, session encryption, and markdown-formatted responses.
 
 You can study it as an example of what the spec produces, but you don't need it to use spec-x — the spec is self-contained.
 
