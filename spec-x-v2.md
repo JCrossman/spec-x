@@ -181,6 +181,7 @@ Initialize with:
 ```bash
 npm init -y
 npm install typescript @types/node
+npm install --save-dev vitest
 npx tsc --init --target ES2022 --module NodeNext --moduleResolution NodeNext --outDir build --strict true
 ```
 
@@ -714,7 +715,7 @@ Do not expose API implementation details. The user should never encounter endpoi
 ### 4.2 Install MCP SDK
 
 ```bash
-npm install @modelcontextprotocol/sdk
+npm install @modelcontextprotocol/sdk zod
 ```
 
 ### 4.3 Implement MCP Server
